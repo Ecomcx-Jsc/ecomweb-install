@@ -1,0 +1,13 @@
+additionalProperties:
+  key: ecomweb
+  name: Ecomweb
+  tags:
+    - WebSite
+  shortDescZh: Website bán hàng và nội dung, có trang quản trị, theme, plugin
+  shortDescEn: Website and online store with admin, themes and plugins
+  type: website
+  crossVersionUpdate: true
+  limit: 1
+  website: https://ecomcx.com/
+  github: https://github.com/Ecomcx-Jsc/ecomweb
+  document: https://github.com/Ecomcx-Jsc/ecomweb/blob/main/docs/deploy-vps.md

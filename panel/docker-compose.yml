@@ -1,0 +1,266 @@
+# Ecomweb trên bảng điều khiển máy chủ (1Panel, aaPanel…) — image dựng sẵn, KHÔNG build, KHÔNG cần sửa file.
+# Chức năng giống hệt bản tự cài (docker-compose.prod.yml), kể cả nút Cập nhật trong trang quản trị. Chỉ khác: Caddy
+# mở MỘT cổng HTTP (HTTP_PORT, mặc định 8080) để website của panel (OpenResty / Nginx) chuyển tên miền + HTTPS vào đó.
+# Khoá bí mật tự sinh một lần vào volume "secrets" (dịch vụ init) như bản tự cài — không có mật khẩu nào phải tự đặt.
+# Cập nhật: trang quản trị › Công cụ › Cập nhật (tự sao lưu, lỗi thì tự quay lại). Giữ CMS_VERSION=latest. Sao lưu: volume secrets, storage, pgdata.
+# Mã cài đặt website: log của dịch vụ "api" (hoặc: docker compose exec api cat /data/state/setup-token) → https://<tên miền>/admin/?setup=<mã>.
+#
+# ---- File phủ dùng chung cho panel: image dựng sẵn, updater kiểu containers, một cổng HTTP ra ngoài. Phần chung: deploy/compose/base.yml + selfhost.yml. ----
+# FILE SINH TỰ ĐỘNG từ deploy/compose/base.yml + selfhost.yml + panel.yml bằng scripts/release/gen-compose.py — sửa file nguồn rồi chạy lại script, không sửa file này.
+
+services:
+  api:
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: true
+      redis:
+        condition: service_healthy
+        required: true
+      redis-cache:
+        condition: service_healthy
+        required: true
+    environment:
+      - AI_SCREENSHOT=${AI_SCREENSHOT:-}
+      - Ai__ScreenshotCdp=${AI_SCREENSHOT_CDP:-}
+      - CMS_DISABLE_PLUGINS=${CMS_DISABLE_PLUGINS:-0}
+      - COMPOSE_PROFILES=${COMPOSE_PROFILES:-}
+      - DOTNET_gcServer=${DOTNET_GCSERVER:-}
+      - ECOMWEB_ROLE=api
+      - EXTENSIONS_SAFE_MODE=${EXTENSIONS_SAFE_MODE:-0}
+      - Extensions__BuilderUrl=http://builder:4100
+      - Extensions__CallbackBaseUrl=http://api:8080
+      - Extensions__Headless=${HEADLESS:-0}
+      - Extensions__LockExtensions=${LOCK_EXTENSIONS:-false}
+      - Frontend__RevalidateUrl=${REVALIDATE_URL:-http://builder:3000/api/revalidate}
+      - LOW_MEMORY=${LOW_MEMORY:-}
+      - Store__PublicKey=${STORE_PUBLIC_KEY:-}
+      - Store__Url=${STORE_URL:-}
+      - Audit__Stdout=${AUDIT_STDOUT:-false}
+      - Audit__Syslog=${AUDIT_SYSLOG:-}
+      - CMS_SECRETS_DIR=/secrets
+      - Cors__Origins__0=${SITE_URL:-http://localhost}
+      - DataProtection__MasterKey=${DATA_PROTECTION_MASTER_KEY:-}
+      - Frontend__PublicUrl=${SITE_URL:-http://localhost}
+      - Security__FrameAncestors__0=${SITE_URL:-http://localhost}
+      - Security__TrustedProxyHosts__0=caddy
+      - Setup__AdminUrl=${ADMIN_URL:-${SITE_URL:-http://localhost}/admin}
+      - Storage__PublicMediaUrl=${MEDIA_URL:-${SITE_URL:-http://localhost}/uploads}
+      - Updater__Mode=containers
+    healthcheck:
+      interval: 10s
+      retries: 30
+      start_period: 60s
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/health HTTP/1.0\r\n\r\n'
+          >&3 && head -1 <&3 | grep -q ' 200 '
+      timeout: 5s
+    image: ghcr.io/ecomcx-jsc/ecomweb:${CMS_VERSION:-latest}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - storage:/data
+      - secrets:/secrets:ro
+  builder:
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      - KILL
+    cap_drop:
+      - ALL
+    depends_on:
+      api:
+        condition: service_started
+        required: true
+    environment:
+      - BUILD_CACHE=${BUILD_CACHE:-}
+      - BUILD_CACHE_MAX_MB=${BUILD_CACHE_MAX_MB:-}
+      - BUILD_NICE=${BUILD_NICE:-}
+      - CDN_MAX_AGE=${CDN_MAX_AGE:-}
+      - CMS_API_URL=http://api:8080
+      - ECOMWEB_ROLE=builder
+      - EXTENSIONS_SOURCE=api
+      - HEADLESS=${HEADLESS:-0}
+      - LOW_MEMORY=${LOW_MEMORY:-}
+      - SHARED_DEPS=${SHARED_DEPS:-}
+      - WEB_WORKERS=${WEB_WORKERS:-}
+      - WEB_WORKERS_MIN=${WEB_WORKERS_MIN:-}
+      - ADMIN_ORIGINS=${ADMIN_URL:-${SITE_URL:-http://localhost}}
+      - CMS_SECRETS_DIR=/secrets
+      - TRUSTED_PROXY_HOSTS=caddy
+    healthcheck:
+      interval: 10s
+      retries: 30
+      start_period: 600s
+      test:
+        - CMD
+        - node
+        - -e
+        - if(process.env.HEADLESS!=='1')fetch('http://127.0.0.1:4100/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))
+      timeout: 5s
+    image: ghcr.io/ecomcx-jsc/ecomweb:${CMS_VERSION:-latest}
+    init: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - builder:/data
+      - builder-secrets:/secrets:ro
+  caddy:
+    cap_add:
+      - NET_BIND_SERVICE
+    cap_drop:
+      - ALL
+    depends_on:
+      api:
+        condition: service_started
+        required: true
+      builder:
+        condition: service_started
+        required: true
+    environment:
+      - ECOMWEB_ROLE=proxy
+      - HEADLESS=${HEADLESS:-0}
+      - SITE_ADDRESS=${SITE_ADDRESS:-:80}
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-private_ranges}
+    image: ghcr.io/ecomcx-jsc/ecomweb:${CMS_VERSION:-latest}
+    ports:
+      - ${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:80
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - caddydata:/data
+      - caddyconfig:/config
+  init:
+    environment:
+      ECOMWEB_ROLE: init
+    image: ghcr.io/ecomcx-jsc/ecomweb:${CMS_VERSION:-latest}
+    restart: 'no'
+    volumes:
+      - secrets:/secrets
+      - builder-secrets:/builder-secrets
+  postgres:
+    depends_on:
+      init:
+        condition: service_completed_successfully
+        required: true
+    environment:
+      - POSTGRES_DB=cms
+      - POSTGRES_USER=cms
+      - POSTGRES_PASSWORD_FILE=/secrets/db_password
+    healthcheck:
+      interval: 5s
+      retries: 30
+      test:
+        - CMD-SHELL
+        - pg_isready -U cms -d cms
+      timeout: 5s
+    image: postgres:17-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - secrets:/secrets:ro
+  redis:
+    command:
+      - sh
+      - -c
+      - exec docker-entrypoint.sh redis-server --requirepass "$$(cat /secrets/redis_password)"
+        --appendonly yes --maxmemory "$$REDIS_MAXMEMORY" --maxmemory-policy noeviction
+    depends_on:
+      init:
+        condition: service_completed_successfully
+        required: true
+    environment:
+      REDIS_MAXMEMORY: ${REDIS_STATE_MAXMEMORY:-64mb}
+    healthcheck:
+      interval: 5s
+      retries: 20
+      test:
+        - CMD-SHELL
+        - redis-cli --no-auth-warning -a "$$(cat /secrets/redis_password)" ping |
+          grep -q PONG
+    image: redis:7-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - redisdata:/data
+      - secrets:/secrets:ro
+  redis-cache:
+    command:
+      - sh
+      - -c
+      - exec docker-entrypoint.sh redis-server --requirepass "$$(cat /secrets/redis_password)"
+        --save '' --appendonly no --maxmemory "$$REDIS_MAXMEMORY" --maxmemory-policy
+        allkeys-lru
+    depends_on:
+      init:
+        condition: service_completed_successfully
+        required: true
+    environment:
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-256mb}
+    healthcheck:
+      interval: 5s
+      retries: 20
+      test:
+        - CMD-SHELL
+        - redis-cli --no-auth-warning -a "$$(cat /secrets/redis_password)" ping |
+          grep -q PONG
+    image: redis:7-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - secrets:/secrets:ro
+  shot:
+    image: chromedp/headless-shell:159.0.8154.59
+    init: true
+    mem_limit: 384m
+    profiles:
+      - shot
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+  updater:
+    environment:
+      - CMS_API_URL=http://api:8080
+      - ECOMWEB_ROLE=updater
+      - STORE_PUBLIC_KEY=${STORE_PUBLIC_KEY:-}
+      - STORE_URL=${STORE_URL:-}
+      - UPDATER_HEALTH_TIMEOUT_MS=${UPDATER_HEALTH_TIMEOUT_MS:-}
+      - CMS_PROJECT_DIR=${CMS_PROJECT_DIR:-}
+      - UPDATER_MODE=containers
+    image: ghcr.io/ecomcx-jsc/ecomweb:${CMS_VERSION:-latest}
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - backups:/backups
+      - secrets:/secrets:ro
+volumes:
+  backups: null
+  builder: null
+  builder-secrets: null
+  caddyconfig: null
+  caddydata: null
+  pgdata: null
+  redisdata: null
+  secrets: null
+  storage: null

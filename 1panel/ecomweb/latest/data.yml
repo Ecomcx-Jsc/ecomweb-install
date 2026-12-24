@@ -1,0 +1,26 @@
+additionalProperties:
+  formFields:
+    - default: 8080
+      edit: true
+      envKey: PANEL_APP_PORT_HTTP
+      labelEn: Port (the panel's website forwards your domain here)
+      labelZh: Cổng HTTP (website của 1Panel chuyển tên miền vào cổng này)
+      required: true
+      rule: paramPort
+      type: number
+    - default: "http://localhost"
+      edit: true
+      envKey: SITE_URL
+      labelEn: Website address (https://your-domain)
+      labelZh: Địa chỉ website (https://ten-mien-cua-ban)
+      required: true
+      rule: paramExtUrl
+      type: text
+    - default: latest
+      edit: true
+      envKey: CMS_VERSION
+      labelEn: Version (keep "latest" so a reinstall never goes back to an older version)
+      labelZh: Phiên bản (nên để "latest")
+      required: true
+      rule: paramCommon
+      type: text
