@@ -164,6 +164,8 @@ services:
       SERVICE_URL_PROXY_80: null
       SITE_ADDRESS: :80
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-private_ranges}
+    expose:
+      - "80"
     healthcheck:
       interval: 10s
       retries: 30
