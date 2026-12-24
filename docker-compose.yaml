@@ -1,0 +1,285 @@
+# Ecomweb CMS trên Coolify. Hướng dẫn: README.md. File chép tự động, đừng sửa trực tiếp.
+
+services:
+  api:
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: true
+      redis:
+        condition: service_healthy
+        required: true
+      redis-cache:
+        condition: service_healthy
+        required: true
+    environment:
+      - AI_SCREENSHOT=${AI_SCREENSHOT:-}
+      - Ai__ScreenshotCdp=${AI_SCREENSHOT_CDP:-}
+      - CMS_DISABLE_PLUGINS=${CMS_DISABLE_PLUGINS:-0}
+      - COMPOSE_PROFILES=${COMPOSE_PROFILES:-}
+      - DOTNET_gcServer=${DOTNET_GCSERVER:-}
+      - ECOMWEB_ROLE=api
+      - EXTENSIONS_SAFE_MODE=${EXTENSIONS_SAFE_MODE:-0}
+      - Extensions__BuilderUrl=http://builder:4100
+      - Extensions__CallbackBaseUrl=http://api:8080
+      - Extensions__Headless=${HEADLESS:-0}
+      - Extensions__LockExtensions=${LOCK_EXTENSIONS:-false}
+      - Frontend__RevalidateUrl=${REVALIDATE_URL:-http://builder:3000/api/revalidate}
+      - LOW_MEMORY=${LOW_MEMORY:-}
+      - Store__PublicKey=${STORE_PUBLIC_KEY:-}
+      - Store__Url=${STORE_URL:-}
+      - ConnectionStrings__Default=Host=postgres;Database=cms;Username=cms;Password=${SERVICE_PASSWORD_POSTGRES};GSS
+        Encryption Mode=Disable
+      - ConnectionStrings__Redis=redis:6379,password=${SERVICE_PASSWORD_REDIS}
+      - ConnectionStrings__RedisCache=redis-cache:6379,password=${SERVICE_PASSWORD_REDIS}
+      - Cors__Origins__0=${SERVICE_URL_PROXY}
+      - Extensions__BuilderSecret=${SERVICE_PASSWORD_64_BUILDER}
+      - Frontend__PublicUrl=${SERVICE_URL_PROXY}
+      - Frontend__RevalidateSecret=${SERVICE_PASSWORD_REVALIDATE}
+      - Jwt__Secret=${SERVICE_PASSWORD_64_JWT}
+      - Security__FrameAncestors__0=${SERVICE_URL_PROXY}
+      - Security__FrontendApiKey=${SERVICE_PASSWORD_64_FRONTENDKEY}
+      - Security__TrustedProxyHosts__0=proxy
+      - Setup__AdminUrl=${SERVICE_URL_PROXY}/admin
+      - Setup__Token=${SERVICE_PASSWORD_SETUP}
+      - Storage__PublicMediaUrl=${SERVICE_URL_PROXY}/uploads
+      - Updater__Mode=containers
+      - Updater__Token=${SERVICE_PASSWORD_64_UPDATER}
+    healthcheck:
+      interval: 10s
+      retries: 30
+      start_period: 60s
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/health HTTP/1.0\r\n\r\n'
+          >&3 && head -1 <&3 | grep -q ' 200 '
+      timeout: 5s
+    image: ghcr.io/ecomcx-jsc/ecomweb:${CMS_VERSION:-latest}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - source: storage
+        target: /data
+        type: volume
+        volume: {}
+  builder:
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      - KILL
+    cap_drop:
+      - ALL
+    depends_on:
+      api:
+        condition: service_started
+        required: true
+    environment:
+      - BUILD_CACHE=${BUILD_CACHE:-}
+      - BUILD_CACHE_MAX_MB=${BUILD_CACHE_MAX_MB:-}
+      - BUILD_NICE=${BUILD_NICE:-}
+      - CDN_MAX_AGE=${CDN_MAX_AGE:-}
+      - CMS_API_URL=http://api:8080
+      - ECOMWEB_ROLE=builder
+      - EXTENSIONS_SOURCE=api
+      - HEADLESS=${HEADLESS:-0}
+      - LOW_MEMORY=${LOW_MEMORY:-}
+      - SHARED_DEPS=${SHARED_DEPS:-}
+      - WEB_WORKERS=${WEB_WORKERS:-}
+      - WEB_WORKERS_MIN=${WEB_WORKERS_MIN:-}
+      - ADMIN_ORIGINS=${SERVICE_URL_PROXY}
+      - BUILDER_SECRET=${SERVICE_PASSWORD_64_BUILDER}
+      - CMS_FRONTEND_KEY=${SERVICE_PASSWORD_64_FRONTENDKEY}
+      - REVALIDATE_SECRET=${SERVICE_PASSWORD_REVALIDATE}
+      - TRUSTED_PROXY_HOSTS=proxy
+    healthcheck:
+      interval: 10s
+      retries: 30
+      start_period: 600s
+      test:
+        - CMD
+        - node
+        - -e
+        - if(process.env.HEADLESS!=='1')fetch('http://127.0.0.1:4100/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))
+      timeout: 5s
+    image: ghcr.io/ecomcx-jsc/ecomweb:${CMS_VERSION:-latest}
+    init: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - source: builds
+        target: /data
+        type: volume
+        volume: {}
+  postgres:
+    environment:
+      - POSTGRES_DB=cms
+      - POSTGRES_USER=cms
+      - POSTGRES_PASSWORD=${SERVICE_PASSWORD_POSTGRES}
+    healthcheck:
+      interval: 5s
+      retries: 30
+      test:
+        - CMD-SHELL
+        - pg_isready -U cms -d cms
+      timeout: 5s
+    image: postgres:17-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - source: pgdata
+        target: /var/lib/postgresql/data
+        type: volume
+        volume: {}
+  proxy:
+    cap_add:
+      - NET_BIND_SERVICE
+    cap_drop:
+      - ALL
+    depends_on:
+      api:
+        condition: service_started
+        required: true
+      builder:
+        condition: service_started
+        required: true
+    environment:
+      ECOMWEB_ROLE: proxy
+      HEADLESS: ${HEADLESS:-0}
+      SERVICE_URL_PROXY_80: null
+      SITE_ADDRESS: :80
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-private_ranges}
+    healthcheck:
+      interval: 10s
+      retries: 30
+      start_period: 30s
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:80/api/health
+      timeout: 5s
+    image: ghcr.io/ecomcx-jsc/ecomweb:${CMS_VERSION:-latest}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - source: caddydata
+        target: /data
+        type: volume
+        volume: {}
+      - source: caddyconfig
+        target: /config
+        type: volume
+        volume: {}
+  redis:
+    command:
+      - redis-server
+      - --requirepass
+      - ${SERVICE_PASSWORD_REDIS}
+      - --appendonly
+      - 'yes'
+      - --maxmemory
+      - ${REDIS_STATE_MAXMEMORY:-64mb}
+      - --maxmemory-policy
+      - noeviction
+    environment:
+      REDIS_PASSWORD: ${SERVICE_PASSWORD_REDIS}
+    healthcheck:
+      interval: 5s
+      retries: 20
+      test:
+        - CMD-SHELL
+        - redis-cli --no-auth-warning -a "$$REDIS_PASSWORD" ping | grep -q PONG
+      timeout: 5s
+    image: redis:7-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - source: redisdata
+        target: /data
+        type: volume
+        volume: {}
+  redis-cache:
+    command:
+      - redis-server
+      - --requirepass
+      - ${SERVICE_PASSWORD_REDIS}
+      - --save
+      - ""
+      - --appendonly
+      - 'no'
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-256mb}
+      - --maxmemory-policy
+      - allkeys-lru
+    environment:
+      REDIS_PASSWORD: ${SERVICE_PASSWORD_REDIS}
+    healthcheck:
+      interval: 5s
+      retries: 20
+      test:
+        - CMD-SHELL
+        - redis-cli --no-auth-warning -a "$$REDIS_PASSWORD" ping | grep -q PONG
+      timeout: 5s
+    image: redis:7-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+  shot:
+    exclude_from_hc: true
+    image: chromedp/headless-shell:159.0.8154.59
+    init: true
+    mem_limit: 384m
+    profiles:
+      - shot
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+  updater:
+    environment:
+      - CMS_API_URL=http://api:8080
+      - ECOMWEB_ROLE=updater
+      - STORE_PUBLIC_KEY=${STORE_PUBLIC_KEY:-}
+      - STORE_URL=${STORE_URL:-}
+      - UPDATER_HEALTH_TIMEOUT_MS=${UPDATER_HEALTH_TIMEOUT_MS:-}
+      - UPDATER_MODE=containers
+      - UPDATER_TOKEN=${SERVICE_PASSWORD_64_UPDATER}
+    image: ghcr.io/ecomcx-jsc/ecomweb:${CMS_VERSION:-latest}
+    restart: unless-stopped
+    volumes:
+      - bind:
+          create_host_path: true
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        type: bind
+      - source: backups
+        target: /backups
+        type: volume
+        volume: {}
+volumes:
+  backups: null
+  builds: null
+  caddyconfig: null
+  caddydata: null
+  pgdata: null
+  redisdata: null
+  storage: null
